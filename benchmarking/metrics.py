@@ -18,7 +18,10 @@ def mot_to_df(motPath):
     # parse data into table
     data = [x.split() for x in data]
     df = pd.DataFrame(data[1:], columns=data[0])
-    df = df.apply(pd.to_numeric, errors="ignore")
+    try:
+        df = df.astype(float)
+    except ValueError as exc:
+        raise ValueError(f"Invalid numeric data in {motPath}: {exc}") from exc
     df = df.set_index("time")
 
     return df
