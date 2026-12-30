@@ -2,6 +2,7 @@ import argparse
 import glob
 import json
 import os
+import warnings
 
 import pandas as pd
 
@@ -37,15 +38,27 @@ def build_exercises_dict(gt_path, pred_path):
             else:
                 subjects_dict[subject_key][motFile.split(os.sep)[-1]] = {"gt": motFile}
 
+    unmatched = []
+    matched = 0
     predicted_subjects_dir = glob.glob(os.path.join(pred_path, "subject*"))
-    for dir in predicted_subjects_dir:
-        motFiles = glob.glob(os.path.join(dir, "OpenSimData/Kinematics/*.mot"))
-        subject_key = dir.split(os.sep)[-1].split("_")[0]
-        for motFile in motFiles:
-            if motFile.split(os.sep)[-1] in subjects_dict[subject_key]:
-                subjects_dict[subject_key][motFile.split(os.sep)[-1]][
-                    "predicted"
-                ] = motFile
+    for session_dir in sorted(predicted_subjects_dir):
+        subject_key = os.path.basename(session_dir).split("_", 1)[0]
+        for mot_file in sorted(glob.glob(os.path.join(session_dir, "OpenSimData/Kinematics/*.mot"))):
+            trial = subjects_dict.get(subject_key, {}).get(os.path.basename(mot_file))
+            if trial is None:
+                unmatched.append(os.path.relpath(mot_file, pred_path))
+                continue
+            if "predicted" in trial:
+                raise ValueError(
+                    f"Multiple predictions for {trial['gt']}: {trial['predicted']} and {mot_file}"
+                )
+            trial["predicted"] = mot_file
+            matched += 1
+
+    if not matched:
+        raise ValueError(f"No matching MOT trials between {gt_path} and {pred_path}")
+    if unmatched:
+        warnings.warn("Skipping predictions without matching MOT references: " + ", ".join(unmatched))
 
     return subjects_dict
 
