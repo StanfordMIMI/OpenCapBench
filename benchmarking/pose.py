@@ -251,34 +251,16 @@ def arrangeMMposePkl(poseInferencePklPath, outputPklPath):
 
 
 def getUpsampledMarkers(keypoints3D, frameRate):
-    keypoints3D_res = np.empty(
-        (keypoints3D.shape[2], keypoints3D.shape[0] * keypoints3D.shape[1])
-    )
-    for iFrame in range(keypoints3D.shape[2]):
-        keypoints3D_res[iFrame, :] = np.reshape(
-            keypoints3D[:, :, iFrame],
-            (1, keypoints3D.shape[0] * keypoints3D.shape[1]),
-            "F",
-        )
-    # Upsample to 100 Hz.
-    newTime = np.arange(
-        0, np.round(len(keypoints3D_res) / frameRate + 1 / 100, 6), 1 / 100
-    )
-    interpFxn = scipy.interpolate.interp1d(
-        [i / frameRate for i in range(len(keypoints3D_res))],
-        keypoints3D_res,
-        axis=0,
-        fill_value="extrapolate",
-    )
-    keypoints3D_res_interp = interpFxn(newTime)
-    keypoints3D_interp = np.empty(
-        (keypoints3D.shape[0], keypoints3D.shape[1], len(newTime))
-    )
-    for iFrame in range(len(newTime)):
-        keypoints3D_interp[:, :, iFrame] = np.reshape(
-            keypoints3D_res_interp[iFrame, :],
-            (keypoints3D.shape[0], keypoints3D.shape[1]),
-            "F",
-        )
+    """Interpolate the marker time axis at 100 Hz within the recorded interval."""
+    if not np.isfinite(frameRate) or frameRate <= 0:
+        raise ValueError("frameRate must be finite and positive")
+    frame_count = keypoints3D.shape[2]
+    if frame_count < 2:
+        return keypoints3D.copy()
 
-    return keypoints3D_interp
+    source_time = np.arange(frame_count) / frameRate
+    # N samples span N - 1 intervals. Allow one ULP for exact grid endpoints.
+    last_tick = int(np.floor(np.nextafter(source_time[-1] * 100, np.inf)))
+    target_time = np.minimum(np.arange(last_tick + 1) / 100, source_time[-1])
+    interpolate = scipy.interpolate.interp1d(source_time, keypoints3D, axis=2)
+    return interpolate(target_time)
