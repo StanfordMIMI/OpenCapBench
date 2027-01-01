@@ -101,6 +101,15 @@ def compute_median_shifts(best_shifts_list, df_dict):
     return median_shifts
 
 
+def _report_paths(pred_dir, output_dir):
+    prefix = os.path.basename(pred_dir)
+    return (
+        os.path.join(output_dir, "shifts.json"),
+        os.path.join(output_dir, prefix + "mean_rmses.csv"),
+        os.path.join(output_dir, prefix + "mean_rmses_no_shift.csv"),
+    )
+
+
 def get_metrics(gt_dir, pred_dir, output_dir=None):
     exercises_dict = build_exercises_dict(gt_dir, pred_dir)
     best_shifts_r, df_dict = get_best_shifts_for_metric(exercises_dict, "knee_angle_r")
@@ -111,7 +120,8 @@ def get_metrics(gt_dir, pred_dir, output_dir=None):
 
     if output_dir is None:
         output_dir = pred_dir
-    with open(os.path.join(output_dir, "shifts.json"), "w") as file:
+    shifts_path, aligned_path, raw_path = _report_paths(pred_dir, output_dir)
+    with open(shifts_path, "w") as file:
         # format json
         json.dump(median_shifts, file, indent=4)
 
@@ -169,9 +179,7 @@ def get_metrics(gt_dir, pred_dir, output_dir=None):
 
     print("mean rmses: ", mean_rmses)
     # export to csv
-    mean_rmses.to_csv(
-        os.path.join(output_dir, pred_dir.split(os.sep)[-1] + "mean_rmses.csv")
-    )
+    mean_rmses.to_csv(aligned_path)
 
     # same but without the median shift
     # compute mean rmse for each metric
@@ -228,152 +236,35 @@ def get_metrics(gt_dir, pred_dir, output_dir=None):
 
     print("mean_rmses_no_shift: ", mean_rmses_no_shift)
     # export to csv
-    mean_rmses_no_shift.to_csv(
-        os.path.join(output_dir, pred_dir.split(os.sep)[-1] + "mean_rmses_no_shift.csv")
-    )
+    mean_rmses_no_shift.to_csv(raw_path)
 
     return mean_rmses, mean_rmses_no_shift
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Evaluate OpenSim joint angles from MOT files")
+    parser.add_argument("pred_dir", help="Directory containing the predicted subject sessions")
+    parser.add_argument("--gt-dir", required=True, help="Directory containing the reference subjects")
+    parser.add_argument("--output", help="Report directory (defaults to pred_dir)")
+    args = parser.parse_args(argv)
+
+    for folder in (args.gt_dir, args.pred_dir):
+        if not os.path.isdir(folder):
+            parser.error(f"Input directory does not exist: {folder}")
+
+    # Resolve directory links before interpreting ".." or deriving the CSV prefix.
+    pred_dir = os.path.realpath(args.pred_dir)
+    for folder in (args.gt_dir, pred_dir):
+        if glob.escape(folder) != folder:
+            parser.error(f"Input directory contains glob metacharacters: {folder}")
+
+    output_dir = args.output or pred_dir
+    os.makedirs(output_dir, exist_ok=True)
+    for path in _report_paths(pred_dir, output_dir):
+        if os.path.islink(path) or (os.path.exists(path) and os.stat(path).st_nlink > 1):
+            parser.error(f"Refusing to overwrite a linked report: {path}")
+    get_metrics(args.gt_dir, pred_dir, output_dir)
+
+
 if __name__ == "__main__":
-    gt_dir = None
-    parser = argparse.ArgumentParser(description="Correct metrics for OpenSim")
-    parser.add_argument("pred_dir", type=str, help="Path to the prediction directory")
-    parser.add_argument(
-        "--output", type=str, help="Path to the output directory", default=None
-    )
-
-    args = parser.parse_args()
-    if args.output is None:
-        args.output = args.pred_dir
-
-    if not os.path.exists(args.output):
-        os.makedirs(args.output, exist_ok=True)
-
-    exercises_dict = build_exercises_dict(gt_dir, args.pred_dir)
-    best_shifts_r, df_dict = get_best_shifts_for_metric(exercises_dict, "knee_angle_r")
-    best_shifts_l, df_dict = get_best_shifts_for_metric(exercises_dict, "knee_angle_l")
-    best_shifts = [best_shifts_r, best_shifts_l]
-    best_shifts = [best_shifts_r, best_shifts_l]
-    median_shifts = compute_median_shifts(best_shifts, df_dict)
-
-    with open(os.path.join(args.output, "shifts.json"), "w") as file:
-        # format json
-        json.dump(median_shifts, file, indent=4)
-
-    # compute mean rmse for each metric
-    rmses = {subject: {} for subject in exercises_dict}
-    for subject in exercises_dict:
-        rmses[subject] = {motFile: None for motFile in exercises_dict[subject]}
-        for motFile in exercises_dict[subject]:
-            if "predicted" in exercises_dict[subject][motFile]:
-                mocapMotPath_gt = exercises_dict[subject][motFile]["gt"]
-                mocapMotPath = exercises_dict[subject][motFile]["predicted"]
-                df_gt = mot_to_df(mocapMotPath_gt)
-                df = mot_to_df(mocapMotPath)
-                df_shifted = df.shift(median_shifts[subject][motFile][0])
-                df_diff_squared = (df_shifted - df_gt).pow(2)
-                df_diff_squared = df_diff_squared.dropna()
-                df_diff_squared = df_diff_squared[
-                    df_diff_squared.columns[
-                        : df_diff_squared.columns.get_loc("lumbar_rotation") + 1
-                    ]
-                ]
-                df_diff_squared = df_diff_squared.drop(
-                    [
-                        "pelvis_tx",
-                        "pelvis_ty",
-                        "pelvis_tz",
-                        "knee_angle_l_beta",
-                        "knee_angle_r_beta",
-                        "mtp_angle_l",
-                        "mtp_angle_r",
-                    ],
-                    axis=1,
-                )
-                rmses[subject][motFile] = df_diff_squared.mean().pow(0.5)
-
-    # compute mean df for all rmses
-    list_of_rmses = [
-        rmses[subject][motFile]
-        for subject in rmses
-        for motFile in rmses[subject]
-        if rmses[subject][motFile] is not None
-    ]
-    concatenated_rmses = pd.concat(list_of_rmses)
-    grouped = concatenated_rmses.groupby(level=0)
-    mean_rmses = grouped.mean()
-    # get columns of panda series
-    for col in mean_rmses.index.to_list():
-        if col.endswith("_r"):
-            mean_rmses[col[:-2]] = (mean_rmses[col] + mean_rmses[col[:-2] + "_l"]) / 2
-            mean_rmses = mean_rmses.drop(col)
-            mean_rmses = mean_rmses.drop(col[:-2] + "_l")
-    # only keep 3 significant digits
-    mean_rmses = mean_rmses.round(3)
-    # compute mean of columns which finish by _r and _l
-
-    print("mean rmses: ", mean_rmses)
-    # export to csv
-    mean_rmses.to_csv(
-        os.path.join(args.output, args.pred_dir.split("/")[-1] + "mean_rmses.csv")
-    )
-
-    # same but without the median shift
-    # compute mean rmse for each metric
-    rmses = {subject: {} for subject in exercises_dict}
-    for subject in exercises_dict:
-        rmses[subject] = {motFile: None for motFile in exercises_dict[subject]}
-        for motFile in exercises_dict[subject]:
-            if "predicted" in exercises_dict[subject][motFile]:
-                mocapMotPath_gt = exercises_dict[subject][motFile]["gt"]
-                mocapMotPath = exercises_dict[subject][motFile]["predicted"]
-                df_gt = mot_to_df(mocapMotPath_gt)
-                df = mot_to_df(mocapMotPath)
-                df_diff_squared = (df - df_gt).pow(2)
-                df_diff_squared = df_diff_squared.dropna()
-                df_diff_squared = df_diff_squared[
-                    df_diff_squared.columns[
-                        : df_diff_squared.columns.get_loc("lumbar_rotation") + 1
-                    ]
-                ]
-                df_diff_squared = df_diff_squared.drop(
-                    [
-                        "pelvis_tx",
-                        "pelvis_ty",
-                        "pelvis_tz",
-                        "knee_angle_l_beta",
-                        "knee_angle_r_beta",
-                        "mtp_angle_l",
-                        "mtp_angle_r",
-                    ],
-                    axis=1,
-                )
-                rmses[subject][motFile] = df_diff_squared.mean().pow(0.5)
-
-    # compute mean df for all rmses
-    list_of_rmses = [
-        rmses[subject][motFile]
-        for subject in rmses
-        for motFile in rmses[subject]
-        if rmses[subject][motFile] is not None
-    ]
-    concatenated_rmses = pd.concat(list_of_rmses)
-    grouped = concatenated_rmses.groupby(level=0)
-    mean_rmses = grouped.mean()
-    for col in mean_rmses.index:
-        if col.endswith("_r"):
-            mean_rmses[col[:-2]] = (mean_rmses[col] + mean_rmses[col[:-2] + "_l"]) / 2
-            mean_rmses = mean_rmses.drop(col)
-            mean_rmses = mean_rmses.drop(col[:-2] + "_l")
-    # only keep 3 significant digits
-
-    mean_rmses = mean_rmses.round(3)
-
-    print("mean_rmses_no_shift: ", mean_rmses)
-    # export to csv
-    mean_rmses.to_csv(
-        os.path.join(
-            args.output, args.pred_dir.split("/")[-1] + "mean_rmses_no_shift.csv"
-        )
-    )
+    main()
