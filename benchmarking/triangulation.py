@@ -208,18 +208,21 @@ def triangulateMultiview(
 
 def spline3dPoints(points3D, confidence3D, splineMaxFrames=5):
     c_p3d = copy.deepcopy(points3D)
-    c_conf = copy.deepcopy(confidence3D)
 
-    # Find internal stretches of 0 that are shorter than splineMaxFrames
-    for iPt in np.arange(c_p3d.shape[1]):
-        thisConf = c_conf[0, iPt, :]
-        zeroInds, nonZeroInds = findInternalZeroInds(thisConf, splineMaxFrames)
+    for iPt in range(c_p3d.shape[1]):
+        targets, observed = findInternalZeroInds(confidence3D[0, iPt, :], splineMaxFrames)
+        if targets is None or not targets.size:
+            continue
 
-        # spline these internal zero stretches
-        if zeroInds is not None and zeroInds.shape[0] > 0:
-            c_p3d[:, iPt, zeroInds] = pchip_interpolate(
-                nonZeroInds, c_p3d[:, iPt, nonZeroInds], zeroInds, axis=1
-            )
+        # A gap too long to fill also separates independent spline segments.
+        breaks = np.flatnonzero(np.diff(observed) - 1 >= splineMaxFrames) + 1
+        for anchors in np.split(observed, breaks):
+            start, stop = np.searchsorted(targets, anchors[[0, -1]])
+            fill = targets[start:stop]
+            if fill.size:
+                c_p3d[:, iPt, fill] = pchip_interpolate(
+                    anchors, c_p3d[:, iPt, anchors], fill, axis=1
+                )
 
     return c_p3d
 
@@ -237,52 +240,18 @@ def unpackKeypointList(keypointList):
 
 
 def findInternalZeroInds(x, maxLength):
-    # skip splining if x is all 0
-    if all(x == 0):
+    """Return short internal gaps and the observed frames available as anchors."""
+    observed = np.flatnonzero(x != 0)
+    if not observed.size:
         return None, None
 
-    zeroInds = np.argwhere(x == 0)
-    dZeroInds = np.diff(zeroInds, axis=0, prepend=-1)
+    gaps = np.diff(observed) - 1
+    short = np.flatnonzero((gaps > 0) & (gaps < maxLength))
+    if not short.size:
+        return short, observed
 
-    # check if first/last values are 0, don't spline the beginning and end
-    start0 = x[0] == 0
-    end0 = x[-1] == 0
-
-    if start0:
-        # delete string of 0s at beginning
-        while dZeroInds.shape[0] > 0 and dZeroInds[0] == 1:
-            zeroInds = np.delete(zeroInds, 0)
-            dZeroInds = np.delete(dZeroInds, 0)
-    if end0:
-        while dZeroInds.shape[0] > 0 and dZeroInds[-1] == 1:
-            # keep deleting end inds if there is a string of 0s before end
-            zeroInds = np.delete(zeroInds, -1)
-            dZeroInds = np.delete(dZeroInds, -1)
-        # delete last index before jump - value will be greater than 1
-        zeroInds = np.delete(zeroInds, -1)
-        dZeroInds = np.delete(dZeroInds, -1)
-
-    # check if any stretches are longer than maxLength
-    thisStretch = np.array([0])  # initialize with first value b/c dZeroInds[0] ~=1
-    indsToDelete = np.array([])
-    for iIdx, d in enumerate(dZeroInds):
-        if d == 1:
-            thisStretch = np.append(thisStretch, iIdx)
-        else:
-            if len(thisStretch) >= maxLength:
-                indsToDelete = np.append(indsToDelete, np.copy(thisStretch))
-            thisStretch = np.array([iIdx])
-    # if final stretch is too long, add it too
-    if len(thisStretch) >= maxLength:
-        indsToDelete = np.append(indsToDelete, np.copy(thisStretch))
-
-    if len(indsToDelete) > 0:
-        zeroInds = np.delete(zeroInds, indsToDelete.astype(int))
-        dZeroInds = np.delete(dZeroInds, indsToDelete.astype(int))
-
-    nonZeroInds = np.delete(np.arange(len(x)), zeroInds)
-
-    return zeroInds, nonZeroInds
+    targets = [np.arange(observed[i] + 1, observed[i + 1]) for i in short]
+    return np.concatenate(targets), observed
 
 
 def rewriteVideos(
