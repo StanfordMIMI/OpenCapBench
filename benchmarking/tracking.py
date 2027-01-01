@@ -2,6 +2,7 @@ import copy
 import os
 import pickle
 import sys
+import warnings
 
 import cv2
 import numpy as np
@@ -84,6 +85,9 @@ def synchronizeVideos(
         CameraDirectories.pop(camToExclude)
     delete_multiple_element(CamParamList_selectedCams, idx_camToExclude)
 
+    if not pointList or not any(np.any(conf) for conf in confList):
+        raise ValueError("No detections in any camera")
+
     # Synchronize keypoints.
     pointList, confList, nansInOutList, startEndFrameList = synchronizeVideoKeypoints(
         pointList,
@@ -98,6 +102,15 @@ def synchronizeVideos(
         CameraDirectories=CameraDirectories_selectedCams,
         trialName=trialName,
     )
+
+    # A single sample cannot define a time interval for resampling.
+    if pointList[0].shape[1] < 2:
+        raise ValueError("At least two frames are required for resampling")
+
+    # Triangulation returns zeros without two views of the same marker.
+    # Avoid exporting a whole trial of placeholders as a successful result.
+    if not np.any(np.count_nonzero(confList, axis=0) >= 2):
+        raise ValueError("No marker is visible in two cameras at the same frame")
 
     if undistortPoints:
         if CamParamList_selectedCams is None:
@@ -494,9 +507,10 @@ def synchronizeVideoKeypoints(
     nansInOutList = []
     for keyRaw, conf in zip(keypointList, confidenceList):
         keyRaw_clean = keyRaw
-        conf_clean = conf
+        # A missing coordinate also invalidates the camera's triangulation weight.
+        conf_clean = np.where(np.isfinite(keyRaw).all(axis=2), conf, 0)
         nans_in_out = None
-        conf_sync_clean = conf
+        conf_sync_clean = conf_clean
         keyRaw_clean_filt = filterKeypointsButterworth(
             keyRaw_clean, filtFreq, sampleFreq, order=4
         )
@@ -616,7 +630,7 @@ def findClosestBox(bbox, keyBoxes, imageSize, iPerson=None):
 
 
 def filterKeypointsButterworth(key2D, filtFreq, sampleFreq, order=4):
-    key2D_out = np.copy(key2D)
+    """Filter each observed run independently, leaving short runs unfiltered."""
     wn = filtFreq / (sampleFreq / 2)
     if wn > 1:
         print(
@@ -634,7 +648,29 @@ def filterKeypointsButterworth(key2D, filtFreq, sampleFreq, order=4):
 
     sos = butter(order / 2, wn, btype="low", output="sos")
 
-    for i in range(2):
-        key2D_out[:, :, i] = sosfiltfilt(sos, key2D_out[:, :, i], axis=1)
+    # For a low-pass Butterworth, SciPy pads by 3 * (filter order + 1).
+    padlen = 3 * (order // 2 + 1)
+    valid = np.isfinite(key2D).all(axis=2)
+    key2D_out = np.zeros_like(key2D)
+    if key2D.shape[1] <= padlen:
+        warnings.warn(
+            "Clip too short for low-pass filtering. Keeping raw observations.",
+            stacklevel=2,
+        )
+        key2D_out[valid] = key2D[valid]
+        return key2D_out
+
+    # Keep the common case batched. A single NaN would otherwise propagate
+    # through a whole trajectory, even at frames with high confidence.
+    complete = valid.all(axis=1)
+    if complete.any():
+        key2D_out[complete] = sosfiltfilt(sos, key2D[complete], axis=1)
+    for marker in np.flatnonzero(~complete):
+        edges = np.diff(valid[marker], prepend=False, append=False)
+        for start, stop in np.flatnonzero(edges).reshape(-1, 2):
+            run = key2D[marker, start:stop]
+            if len(run) > padlen:
+                run = sosfiltfilt(sos, run, axis=0)
+            key2D_out[marker, start:stop] = run
 
     return key2D_out
