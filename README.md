@@ -33,6 +33,21 @@ python benchmarking/benchmark.py \
     --dataName "hrnet48_final"
 ```
 
+### Evaluate existing joint angles
+
+If you already have OpenSim inverse kinematics results, you can run the same joint-angle metrics as `benchmark.py` using pandas (tested with 2.2.3). The following paths pair one reference and prediction by subject and trial name.
+
+```text
+data/subject2/OpenSimData/Mocap/IK/squat.mot
+data/my_model/subject2_Session0/OpenSimData/Kinematics/squat.mot
+```
+
+```bash
+python benchmarking/metrics.py data/my_model --gt-dir data --output reports
+```
+
+Use the benchmark's MOT coordinate layout, angle units and time grid for both files. This step does not convert keypoints to angles. It writes `shifts.json` and two CSV summaries of joint-angle RMSE, with and without temporal alignment. Omit `--output` to save them in the prediction directory. Use input paths without glob metacharacters (`*`, `?`, `[`). The CSV prefix is the resolved prediction folder name. Reruns replace regular reports and reject linked report files.
+
 ---
 
 ## SynthPose: Fine-tuning Pose Models
