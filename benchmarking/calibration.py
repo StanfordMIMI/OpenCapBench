@@ -22,7 +22,8 @@ def loadCameraParameters(filename):
     return cameraParams
 
 
-def getCameraParameters(sessionMetadata, sessionDir):
+def getCameraParameters(sessionMetadata, sessionDir, camerasToUse=None):
+    """Load each camera independently and require calibration for requested views."""
     # Get checkerboard parameters from metadata.
     CheckerBoardParams = {
         "dimensions": (
@@ -35,11 +36,13 @@ def getCameraParameters(sessionMetadata, sessionDir):
     cameraDirectories = {}
     cameraModels = {}
     for pathCam in glob.glob(os.path.join(sessionDir, "Videos", "Cam*")):
+        if not os.path.isdir(pathCam):
+            continue
         if os.name == "nt":  # windows
             camName = pathCam.split("\\")[-1]
         elif os.name == "posix":  # ubuntu
             camName = pathCam.split("/")[-1]
-        cameraDirectories[camName] = os.path.join(sessionDir, "Videos", pathCam)
+        cameraDirectories[camName] = pathCam
         cameraModels[camName] = sessionMetadata["iphoneModel"][camName]
 
     # Get cameras' intrinsics and extrinsics.
@@ -48,6 +51,8 @@ def getCameraParameters(sessionMetadata, sessionDir):
     loadedCamParams = {}
     for camName in cameraDirectories:
         camDir = cameraDirectories[camName]
+        # A partially copied session may be missing this camera's calibration.
+        CamParams = None
         # Intrinsics ######################################################
         # Intrinsics and extrinsics already exist for this session.
         if os.path.exists(os.path.join(camDir, "cameraIntrinsicsExtrinsics.pickle")):
@@ -129,6 +134,21 @@ def getCameraParameters(sessionMetadata, sessionDir):
                 ),
                 CamParamDict[camName],
             )
+
+    if camerasToUse is not None:
+        selected = camerasToUse
+        if selected and selected[0] == "all":
+            selected = CamParamDict.keys()
+        if not selected:
+            raise ValueError(f"No cameras selected in {sessionDir}")
+        for camName in selected:
+            if CamParamDict.get(camName) is None:
+                path = os.path.join(
+                    sessionDir, "Videos", camName, "cameraIntrinsicsExtrinsics.pickle"
+                )
+                raise ValueError(
+                    f"Missing calibration for {camName}: expected parameters in {path}"
+                )
 
     return CamParamDict, cameraDirectories
 
