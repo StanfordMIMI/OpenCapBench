@@ -53,7 +53,7 @@ def pipeline(
     # Camera calibration.
     if runCameraCalibration:
         CamParamDict, cameraDirectories = getCameraParameters(
-            sessionMetadata, sessionDir
+            sessionMetadata, sessionDir, camerasToUse=camerasToUse
         )
         rotationAngles = getCamAnglesOffsets(sessionMetadata, CamParamDict)
 
